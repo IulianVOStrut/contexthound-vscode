@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { HoundDiagnostic } from './diagnostics';
 
 /**
  * Provides two quick-fix actions for every ContextHound diagnostic:
@@ -26,7 +27,7 @@ export class HoundCodeActionProvider implements vscode.CodeActionProvider {
         ? String(diag.code.value)
         : String(diag.code ?? '');
 
-      const remediation = (diag as vscode.Diagnostic & { remediation?: string }).remediation;
+      const remediation = (diag as HoundDiagnostic).remediation;
 
       // Action 1 — copy remediation to clipboard
       if (remediation) {

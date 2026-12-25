@@ -2,27 +2,49 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
-    branches: [main]
+    branches: [master]
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Compile TypeScript
-        run: npm run compile
-
       - name: Lint
         run: npm run lint
+
+      - name: Compile and test
+        run: npm test
+
+      - name: Test in VS Code (Windows)
+        if: runner.os == 'Windows'
+        run: npm run test:vscode
+
+      - name: Test in VS Code (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run test:vscode
+
+      - name: Package
+        run: npm run package
+
+      - name: Audit
+        run: npm audit --audit-level=high
