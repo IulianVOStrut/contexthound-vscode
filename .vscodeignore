@@ -10,3 +10,4 @@ out/test/
 *.json
 !package.json
 .gitignore
+.claude/
