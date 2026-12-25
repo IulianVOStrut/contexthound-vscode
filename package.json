@@ -2,21 +2,38 @@
   "name": "contexthound",
   "displayName": "ContextHound",
   "description": "Prompt-injection scanner — inline findings, hover remediations, CI-ready",
-  "version": "0.1.3",
+  "version": "2.3.4",
   "publisher": "ContextHound",
   "license": "MIT",
   "engines": {
     "vscode": "^1.85.0"
   },
-  "categories": ["Linters", "Other"],
-  "keywords": ["prompt injection", "llm", "ai security", "security"],
+  "categories": [
+    "Linters",
+    "Other"
+  ],
+  "keywords": [
+    "prompt injection",
+    "llm",
+    "ai security",
+    "security"
+  ],
   "icon": "images/icon.png",
   "repository": {
     "type": "git",
     "url": "https://github.com/IulianVOStrut/contexthound-vscode"
   },
-  "activationEvents": ["onStartupFinished"],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "main": "./out/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "ContextHound runs the hound program installed in the workspace, so it only starts in folders you trust."
+    },
+    "virtualWorkspaces": false
+  },
   "contributes": {
     "commands": [
       {
@@ -48,40 +65,62 @@
         "contexthound.failOn": {
           "type": "string",
           "default": "",
-          "enum": ["", "critical", "high", "medium"],
+          "enum": [
+            "",
+            "critical",
+            "high",
+            "medium"
+          ],
           "description": "Fail if any finding meets or exceeds this severity"
         },
         "contexthound.minConfidence": {
           "type": "string",
           "default": "low",
-          "enum": ["low", "medium", "high"],
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
           "description": "Minimum confidence level to surface findings"
         },
         "contexthound.executablePath": {
           "type": "string",
           "default": "",
-          "description": "Override path to the hound binary (leave blank for auto-discovery)"
+          "description": "Path to the hound program, without arguments (leave blank for auto-discovery). Only your user settings count: a project cannot set this.",
+          "scope": "machine"
         },
         "contexthound.configPath": {
           "type": "string",
           "default": "",
-          "description": "Override path to .contexthoundrc.json (leave blank to use project default)"
+          "description": "Path to .contexthoundrc.json, absolute or relative to the workspace folder (leave blank to use the project default)"
         }
       }
     }
   },
   "scripts": {
+    "clean": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\"",
     "compile": "tsc -p tsconfig.json",
     "watch": "tsc -watch -p tsconfig.json",
-    "lint": "eslint src --ext .ts",
-    "package": "npx @vscode/vsce package"
+    "lint": "eslint src --max-warnings 0",
+    "test": "npm run compile && node --test out/test/scanner.test.js out/test/project.test.js",
+    "test:vscode": "npm run compile && node out/test/vscode/launch.js",
+    "vscode:prepublish": "npm run clean && npm run compile",
+    "package": "vsce package"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
-    "@types/vscode": "^1.85.0",
-    "@typescript-eslint/eslint-plugin": "^8.0.0",
-    "@typescript-eslint/parser": "^8.0.0",
-    "eslint": "^9.0.0",
-    "typescript": "^5.3.0"
+    "@types/node": "^20.19.0",
+    "@types/vscode": "~1.85.0",
+    "@typescript-eslint/eslint-plugin": "^8.77.0",
+    "@typescript-eslint/parser": "^8.77.0",
+    "@vscode/test-electron": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
+    "context-hound": "2.3.4",
+    "eslint": "^10.17.0",
+    "typescript": "^6.0.3"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "^11.0.23"
+    }
   }
 }

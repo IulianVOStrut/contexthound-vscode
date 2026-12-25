@@ -31,6 +31,7 @@ export class HoundStatusBar {
   update(result: ScanResult): void {
     const score = result.repoScore ?? 0;
     const passed = result.passed !== false;
+    this.item.tooltip = 'ContextHound — click to open Problems panel';
 
     if (passed) {
       this.item.text = `$(shield) Hound: ${score}/100 \u2713`;

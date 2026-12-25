@@ -9,23 +9,28 @@ as inline squiggles, hover remediations, and a status bar score — right as you
 
 - **Inline diagnostics** — critical/high findings appear as red errors, medium as warnings,
   low as information hints in the Problems panel and as squiggly underlines in the editor.
-- **Hover remediations** — hover over any squiggle to read the full remediation guidance.
+- **Hover remediations** — hover over any squiggle to read the full remediation guidance, with
+  OWASP and CWE references.
 - **Status bar score** — `$(shield) Hound: 23/100 ✓` (green) or `✗` (red) after every scan.
 - **Scan on save** — re-scans automatically whenever you save a file (configurable).
 - **Zero-config discovery** — uses your project's local `hound` install, falls back to global
-  PATH, then falls back to `npx context-hound` if nothing else is available.
+  PATH, then falls back to `npx context-hound@^2.3.4` if nothing else is available.
 
 ---
 
 ## Requirements
 
-One of the following must be available:
+- A [trusted workspace](https://code.visualstudio.com/docs/editor/workspace-trust). The extension runs
+  the `hound` installed in your project, so it stays off in folders you have not trusted.
+- Node.js 20.19 or later (needed by ContextHound 2.3.4).
+- One of the following. **Use version 2.3.4 or later**: a crafted file can stall older versions, and
+  the extension warns you when it finds one.
 
 | Option | How |
 |--------|-----|
 | **Local install (recommended)** | `npm install --save-dev context-hound` in your project |
 | **Global install** | `npm install -g context-hound` |
-| **No install** | The extension will use `npx context-hound` automatically (slower first run) |
+| **No install** | The extension will use `npx context-hound@^2.3.4` automatically (slower first run) |
 
 ---
 
@@ -37,9 +42,14 @@ One of the following must be available:
 | `contexthound.threshold` | number | `60` | Score threshold 0-100 |
 | `contexthound.failOn` | string | `""` | Fail if any finding is at or above this severity (`critical`, `high`, `medium`) |
 | `contexthound.minConfidence` | string | `"low"` | Minimum confidence to surface (`low`, `medium`, `high`) |
-| `contexthound.excludeRules` | array | `[]` | Rule IDs to skip, e.g. `["INJ-001"]` |
-| `contexthound.executablePath` | string | `""` | Override path to the `hound` binary |
-| `contexthound.configPath` | string | `""` | Override path to `.contexthoundrc.json` |
+| `contexthound.executablePath` | string | `""` | Path to the `hound` program, without arguments. Only your user settings count: a project cannot set this |
+| `contexthound.configPath` | string | `""` | Path to `.contexthoundrc.json`, absolute or relative to the workspace folder |
+
+To skip rules, list them in `.contexthoundrc.json` in your project:
+
+```json
+{ "excludeRules": ["INJ-001", "CMD-*"] }
+```
 
 ---
 
@@ -78,7 +88,9 @@ File save / workspace open
 git clone https://github.com/IulianVOStrut/contexthound-vscode
 cd contexthound-vscode
 npm install
-npm run compile
+npm test               # scanner and launch tests
+npm run test:vscode    # runs the extension in a real VS Code
+npm run package        # builds the .vsix
 # Press F5 in VS Code to launch the Extension Development Host
 ```
 
