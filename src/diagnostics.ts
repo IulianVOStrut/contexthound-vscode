@@ -13,12 +13,15 @@ const SEV_MAP: Record<Severity, vscode.DiagnosticSeverity> = {
 
 // ─── Conversion ──────────────────────────────────────────────────────────────
 
-/**
- * Convert a single Finding into a vscode.Diagnostic.
- * The remediation text is stashed on the diagnostic as a non-standard property
- * so HoundHoverProvider can retrieve it without keeping a separate map.
- */
-export function findingToDiagnostic(f: Finding): vscode.Diagnostic {
+/** A diagnostic that also carries what the hover and the quick fixes show. */
+export interface HoundDiagnostic extends vscode.Diagnostic {
+  remediation?: string;
+  owasp?: string[];
+  cwe?: string[];
+}
+
+/** Convert a single Finding into a diagnostic. */
+export function findingToDiagnostic(f: Finding): HoundDiagnostic {
   // VS Code ranges are 0-indexed; ContextHound lines are 1-indexed.
   const range = new vscode.Range(
     Math.max(0, f.lineStart - 1), 0,
@@ -26,7 +29,7 @@ export function findingToDiagnostic(f: Finding): vscode.Diagnostic {
   );
 
   const message = `[${f.id}] ${f.title}`;
-  const d = new vscode.Diagnostic(range, message, SEV_MAP[f.severity]);
+  const d: HoundDiagnostic = new vscode.Diagnostic(range, message, SEV_MAP[f.severity]);
 
   d.source = 'ContextHound';
   d.code = {
@@ -34,8 +37,9 @@ export function findingToDiagnostic(f: Finding): vscode.Diagnostic {
     target: vscode.Uri.parse('https://github.com/IulianVOStrut/ContextHound'),
   };
 
-  // Stash remediation for the hover provider (cast to bypass TS readonly check)
-  (d as vscode.Diagnostic & { remediation: string }).remediation = f.remediation;
+  d.remediation = f.remediation;
+  d.owasp = f.owasp;
+  d.cwe = f.cwe;
 
   return d;
 }

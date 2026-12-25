@@ -9,3 +9,4 @@ out/test/
 **/*.map
 *.json
 !package.json
+.gitignore

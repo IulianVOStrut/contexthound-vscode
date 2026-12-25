@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
-import { runScan, ExtensionConfig } from './scanner';
+import { runScan, ExtensionConfig, ScanResult } from './scanner';
+import { Hound, HoundCancelledError, MIN_SAFE_VERSION, isOlder, upgradeCommand } from './hound';
 import { applyFindings } from './diagnostics';
 import { HoundHoverProvider } from './hover';
 import { HoundStatusBar } from './statusBar';
@@ -11,6 +12,9 @@ let collection: vscode.DiagnosticCollection;
 let statusBar: HoundStatusBar;
 let outputChannel: vscode.OutputChannel;
 let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+let running: AbortController | undefined;
+let scanAgain = false;
+let warnedAboutVersion = false;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -31,11 +35,49 @@ function getWorkspaceRoot(): string | undefined {
   return folders && folders.length > 0 ? folders[0].uri.fsPath : undefined;
 }
 
+/** Tell the user once per window that their hound is out of date. */
+function warnIfOld(hound: Hound): void {
+  if (warnedAboutVersion || !hound.version || !isOlder(hound.version, MIN_SAFE_VERSION)) { return; }
+  warnedAboutVersion = true;
+
+  const command = upgradeCommand(hound.source);
+  const where = { local: 'in this project', global: 'on this computer', setting: 'set in contexthound.executablePath', npx: '' }[hound.source];
+  outputChannel.appendLine(`  hound ${hound.version} ${where} is older than ${MIN_SAFE_VERSION}. Upgrade: ${command}`);
+  void vscode.window.showWarningMessage(
+    `ContextHound: the hound ${where} is version ${hound.version}. A crafted file can stall versions before ${MIN_SAFE_VERSION}. Upgrade with: ${command}`,
+    'Copy Command',
+  ).then(choice => {
+    if (choice === 'Copy Command') { void vscode.env.clipboard.writeText(command); }
+  });
+}
+
+/**
+ * Scan the workspace. Only one scan runs at a time: a request made during a
+ * scan starts one more when it ends. Returns the result of the last scan.
+ */
+async function performScan(): Promise<ScanResult | undefined> {
+  if (running) {
+    scanAgain = true;
+    return undefined;
+  }
+  let result: ScanResult | undefined;
+  try {
+    do {
+      scanAgain = false;
+      running = new AbortController();
+      result = await scanOnce(running.signal);
+    } while (scanAgain);
+  } finally {
+    running = undefined;
+  }
+  return result;
+}
+
 /** Run a full workspace scan and push results to diagnostics + status bar. */
-async function performScan(): Promise<void> {
+async function scanOnce(signal: AbortSignal): Promise<ScanResult | undefined> {
   const root = getWorkspaceRoot();
   if (!root) {
-    return; // No workspace open — nothing to scan.
+    return undefined; // No workspace open — nothing to scan.
   }
 
   const config = getConfig();
@@ -43,11 +85,18 @@ async function performScan(): Promise<void> {
 
   try {
     outputChannel.appendLine(`[${new Date().toISOString()}] Scanning ${root} …`);
-    const result = await runScan(root, config, msg => outputChannel.appendLine(msg));
+    const result = await runScan(root, config, {
+      log: msg => outputChannel.appendLine(msg),
+      onHound: warnIfOld,
+      signal,
+    });
+    if (signal.aborted) { return undefined; }
     outputChannel.appendLine(`  → score ${result.repoScore}, ${result.allFindings.length} finding(s), passed=${result.passed}`);
     applyFindings(collection, result, root);
     statusBar.update(result);
+    return result;
   } catch (err) {
+    if (signal.aborted || err instanceof HoundCancelledError) { return undefined; }
     const message = err instanceof Error ? err.message : String(err);
     outputChannel.appendLine(`  → ERROR: ${message}`);
     statusBar.setErrorState(message);
@@ -57,6 +106,7 @@ async function performScan(): Promise<void> {
     ).then(choice => {
       if (choice === 'Open Output') { outputChannel.show(); }
     });
+    return undefined;
   }
 }
 
@@ -106,9 +156,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // 5. Commands.
   context.subscriptions.push(
-    vscode.commands.registerCommand('contexthound.scan', () => {
-      void performScan();
-    }),
+    vscode.commands.registerCommand('contexthound.scan', () => performScan()),
     vscode.commands.registerCommand('contexthound.copyRemediation', (remediation: string, ruleId: string) => {
       void vscode.env.clipboard.writeText(remediation).then(() => {
         void vscode.window.showInformationMessage(`[${ruleId}] remediation copied to clipboard.`);
@@ -119,6 +167,8 @@ export function activate(context: vscode.ExtensionContext): void {
         clearTimeout(debounceTimer);
         debounceTimer = undefined;
       }
+      scanAgain = false;
+      running?.abort();
       collection.clear();
       statusBar.update({ repoScore: 0, scoreLabel: 'low', passed: true, allFindings: [], files: [], threshold: 60, fileThresholdBreached: false });
     }),
@@ -151,5 +201,6 @@ export function deactivate(): void {
     clearTimeout(debounceTimer);
     debounceTimer = undefined;
   }
+  running?.abort();
   // collection and statusBar are disposed via context.subscriptions.
 }

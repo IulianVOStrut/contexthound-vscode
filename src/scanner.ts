@@ -1,7 +1,7 @@
-import { execSync, spawn } from 'child_process';
-import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
+import * as path from 'path';
+import { Hound, isOlder, resolveHound, run } from './hound';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -19,6 +19,10 @@ export interface Finding {
   remediation: string;
   category?: string;
   description?: string;
+  /** e.g. "LLM01". Missing in reports from older hound versions. */
+  owasp?: string[];
+  /** e.g. "CWE-1427". Missing in reports from older hound versions. */
+  cwe?: string[];
 }
 
 export interface ScanResult {
@@ -40,149 +44,85 @@ export interface ExtensionConfig {
   configPath: string;
 }
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
+export interface ScanOptions {
+  log?: (msg: string) => void;
+  /** Called with the hound that was picked, before it runs. */
+  onHound?: (hound: Hound) => void;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
 
 const SCAN_TIMEOUT_MS = 60_000;
 
-/**
- * Wrap a path in double-quotes if it contains spaces and we're on Windows
- * with shell:true — otherwise the shell splits it into separate tokens.
- */
-function shellQuote(p: string): string {
-  if (process.platform === 'win32' && p.includes(' ') && !p.startsWith('"')) {
-    return `"${p}"`;
-  }
-  return p;
-}
-
-// ─── Discovery ───────────────────────────────────────────────────────────────
-
-/**
- * Resolve the hound executable to use for this workspace.
- * Priority: user override → local node_modules → global PATH → npx fallback.
- */
-export async function resolveHound(root: string, override?: string): Promise<string> {
-  if (override && override.trim() !== '') {
-    return override.trim();
-  }
-
-  const local = path.join(root, 'node_modules', '.bin', 'hound');
-  if (fs.existsSync(local)) {
-    return local;
-  }
-
-  try {
-    execSync('hound --version', { stdio: 'pipe' });
-    return 'hound';
-  } catch {
-    // not on PATH
-  }
-
-  return 'npx --yes context-hound';
-}
+/** hound versions from here on certainly know --min-confidence. */
+const MIN_CONFIDENCE_FLAG_SINCE = '1.8.0';
 
 // ─── Execution ───────────────────────────────────────────────────────────────
+
+export function scanArgs(root: string, outBase: string, config: ExtensionConfig, version?: string): string[] {
+  const args = [
+    'scan',
+    '--dir', root,
+    '--format', 'json',
+    '--out', outBase,
+    '--threshold', String(config.threshold),
+    '--no-cache',   // always scan fresh in the IDE
+  ];
+  if (config.failOn) {
+    args.push('--fail-on', config.failOn);
+  }
+  if (config.configPath) {
+    args.push('--config', path.resolve(root, config.configPath));
+  }
+  if (config.minConfidence && !(version && isOlder(version, MIN_CONFIDENCE_FLAG_SINCE))) {
+    args.push('--min-confidence', config.minConfidence);
+  }
+  return args;
+}
 
 export async function runScan(
   root: string,
   config: ExtensionConfig,
-  log?: (msg: string) => void,
+  options: ScanOptions = {},
 ): Promise<ScanResult> {
-  const bin = await resolveHound(root, config.executablePath);
-  log?.(`  resolved binary: ${bin}`);
+  const { log } = options;
 
-  if (bin.startsWith('npx')) {
-    log?.('  (first run may take ~10 s to download context-hound via npx)');
-  }
+  // hound writes JSON to a file, not stdout. The directory is private to this
+  // user and new for every scan.
+  const workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'contexthound-'));
+  try {
+    const hound = await resolveHound(root, config.executablePath, workDir);
+    log?.(`  using hound ${hound.version ?? '(version unknown)'} from ${hound.source}: ${[hound.command, ...hound.args].join(' ')}`);
+    if (hound.source === 'npx') {
+      log?.('  (first run may take ~10 s to download context-hound via npx)');
+    }
+    options.onHound?.(hound);
 
-  // hound writes JSON to a file, not stdout — use a temp file and read it back.
-  // Include Math.random() to avoid collisions on rapid consecutive saves.
-  const tmpBase = path.join(
-    os.tmpdir(),
-    `hound-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-  );
-  const tmpFile = `${tmpBase}.json`;
-
-  const args: string[] = [
-    'scan',
-    '--format', 'json',
-    '--out', shellQuote(tmpBase),
-    '--threshold', String(config.threshold),
-    '--no-cache',   // always scan fresh in the IDE
-  ];
-
-  if (config.failOn && config.failOn !== '') {
-    args.push('--fail-on', config.failOn);
-  }
-  if (config.configPath && config.configPath !== '') {
-    args.push('--config', shellQuote(config.configPath));
-  }
-
-  // minConfidence has no CLI flag — pass via env var instead
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  if (config.minConfidence && config.minConfidence !== '') {
-    env['HOUND_MIN_CONFIDENCE'] = config.minConfidence;
-  }
-
-  // Split "npx --yes context-hound" → cmd + prepended args
-  const parts = bin.split(' ');
-  const cmd = parts[0];
-  const cmdArgs = [...parts.slice(1), ...args];
-
-  return new Promise((resolve, reject) => {
-    let stderr = '';
-
-    const child = spawn(cmd, cmdArgs, {
-      cwd: root,
-      env,
-      // On Windows, shell: true is needed to resolve .cmd shims in node_modules/.bin
-      shell: process.platform === 'win32',
+    const outBase = path.join(workDir, 'result');
+    const { code, stderr } = await run(hound, scanArgs(root, outBase, config, hound.version), {
+      // npx reads .npmrc and node_modules from its directory: keep it out of the workspace.
+      cwd: hound.source === 'npx' ? workDir : root,
+      timeoutMs: options.timeoutMs ?? SCAN_TIMEOUT_MS,
+      signal: options.signal,
+      onStderr: text => log?.(`  stderr: ${text.trimEnd()}`),
     });
 
-    // Kill the process and reject if it exceeds the timeout
-    const timer = setTimeout(() => {
-      child.kill();
-      try { fs.unlinkSync(tmpFile); } catch { /* best-effort */ }
-      reject(new Error(`hound timed out after ${SCAN_TIMEOUT_MS / 1000} s. Try setting a faster executablePath or reducing the scanned directory.`));
-    }, SCAN_TIMEOUT_MS);
-
-    child.stderr.on('data', (d: Buffer) => {
-      stderr += d.toString();
-      log?.(`  stderr: ${d.toString().trimEnd()}`);
-    });
-
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      reject(new Error(`Failed to start hound: ${err.message}`));
-    });
-
-    child.on('close', (code) => {
-      clearTimeout(timer);
-
-      // Exit code meanings:
-      //   0 = passed           → JSON written ✓
-      //   1 = error/bad args   → no JSON, reject
-      //   2 = threshold breach → JSON written ✓ (passed: false)
-      //   3 = failOn violation → JSON written ✓ (passed: false)
-      if (code === 1 || (code !== null && code > 3)) {
-        try { fs.unlinkSync(tmpFile); } catch { /* best-effort */ }
-        const detail = stderr.trim() || '(no output)';
-        reject(new Error(`hound exited with code ${code}.\n${detail.slice(0, 400)}`));
-        return;
-      }
-
-      try {
-        const raw = fs.readFileSync(tmpFile, 'utf8');
-        try { fs.unlinkSync(tmpFile); } catch { /* best-effort */ }
-        resolve(JSON.parse(raw) as ScanResult);
-      } catch (readErr) {
-        try { fs.unlinkSync(tmpFile); } catch { /* best-effort */ }
-        const detail = stderr.trim() || '(no stderr)';
-        reject(new Error(
-          `hound ran (exit ${code}) but JSON output file not found or unreadable.\n` +
-          `Expected: ${tmpFile}\nstderr: ${detail.slice(0, 200)}`,
-        ));
-      }
-    });
-  });
+    // Exit codes:
+    //   0 = passed           → JSON written
+    //   1 = error/bad args   → no JSON
+    //   2 = threshold breach → JSON written (passed: false)
+    //   3 = failOn violation → JSON written (passed: false)
+    const detail = stderr.trim().slice(0, 400) || '(no error output)';
+    if (code !== 0 && code !== 2 && code !== 3) {
+      throw new Error(`hound exited with code ${code}.\n${detail}`);
+    }
+    try {
+      return JSON.parse(await fs.promises.readFile(`${outBase}.json`, 'utf8')) as ScanResult;
+    } catch {
+      throw new Error(`hound ran (exit code ${code}) but its report is missing or unreadable.\n${detail}`);
+    }
+  } finally {
+    // maxRetries: on Windows a process that was just stopped can hold on to its files briefly.
+    await fs.promises.rm(workDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => undefined);
+  }
 }
